@@ -1,0 +1,78 @@
+name: 台股看盤｜部署與更新
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '示範資料（demo）或真實行情（real）'
+        required: true
+        type: choice
+        default: demo
+        options:
+          - demo
+          - real
+  schedule:
+    - cron: '30 11 * * 1-5' # 台灣時間週一至週五 19:30（UTC+8）
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: taiwan-market-pages
+  cancel-in-progress: false
+jobs:
+  update-and-build:
+    # 先手動部署示範、核對真實行情，再於 Repository Variables 啟用排程
+    if: github.event_name != 'schedule' || vars.AUTO_UPDATE == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 165
+    steps:
+      - name: 取得程式
+        uses: actions/checkout@v4
+      - name: 設定 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 離線解析測試
+        run: python update.py --test
+      - name: 建立快取目錄
+        if: github.event_name == 'schedule' || inputs.mode == 'real'
+        run: mkdir -p raw
+      - name: 恢復原始資料快取
+        if: github.event_name == 'schedule' || inputs.mode == 'real'
+        uses: actions/cache/restore@v4
+        with:
+          path: raw
+          key: market-raw-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: market-raw-v1-
+      - name: 更新真實盤後行情
+        id: update
+        if: github.event_name == 'schedule' || inputs.mode == 'real'
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: python -u update.py
+      - name: 保存原始資料快取
+        if: always() && (github.event_name == 'schedule' || inputs.mode == 'real')
+        uses: actions/cache/save@v4
+        with:
+          path: raw
+          key: market-raw-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: 準備網頁檔案
+        run: |
+          mkdir -p public
+          cp index.html data.js public/
+      - name: 設定 GitHub Pages
+        uses: actions/configure-pages@v5
+      - name: 上傳網頁
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+  deploy:
+    needs: update-and-build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 發佈網站
+        id: deployment
+        uses: actions/deploy-pages@v4
